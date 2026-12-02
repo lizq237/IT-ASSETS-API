@@ -56,6 +56,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/tickets', [TicketController::class, 'index'])->middleware('role:admin_ti,tecnico');
 
+    Route::patch('/tickets/{id}/status', [TicketController::class, 'updateStatus'])
+    ->middleware('role:admin_ti,tecnico');
+
     Route::get('/employee/tickets', [TicketController::class, 'employeeTickets']);
     Route::post('/tickets/{id}/comments', [TicketController::class, 'addComment']);
 

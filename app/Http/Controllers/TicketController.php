@@ -175,6 +175,12 @@ class TicketController extends Controller
 
         $ticket = $this->visibleTickets($user)->find($id);
         abort_unless($ticket, 404);
+        if ($resolve && $user->role === 'tecnico' && (int) $ticket->assigned_technician_id !== (int) $user->id) {
+            return response()->json([
+                'message' => 'Solo puedes resolver tickets asignados a ti.',
+            ], 403);
+        }
+
         if ($isResolution && $ticket->status === 'cerrado') {
             return response()->json(['message' => 'El ticket está cerrado.'], 422);
         }
@@ -200,12 +206,41 @@ class TicketController extends Controller
         if ($isResolution && $user->role === 'tecnico' && ! $ticket->assigned_technician_id) {
             $fields['assigned_technician_id'] = $user->id;
         }
+        
         $query = $this->visibleTickets($user)->whereKey($id);
         if ($isResolution) {
             $query->where('status', '!=', 'cerrado');
         }
+
+        if ($resolve) {
+            $query->where('status', $ticket->status);
+            if ($user->role === 'tecnico') {
+            $query->where('assigned_technician_id', $user->id);
+            }
+        }
+
         // Una sola operación MongoDB evita perder comentarios concurrentes.
-        $updated = $query->toBase()->update(['$push' => ['comments' => $comment], '$set' => $fields]);
+        $push = [
+            'comments' => $comment,
+        ];
+
+        if ($resolve && $ticket->status !== 'resuelto') {
+            $push['status_history'] = [
+                'from_status' => $ticket->status,
+                'to_status' => 'resuelto',
+                'user_id' => $user->id,
+                'user_name' => $user->name,
+                'role' => $user->role,
+                'created_at' => $now->toISOString(),
+            ];
+        }
+
+        $updated = $query->toBase()->update([
+            '$push' => $push,
+            '$set' => $fields,
+        ]);
+
+
         abort_unless($updated, 409, 'El ticket cambió. Actualiza la consulta.');
 
         return response()->json([
@@ -213,4 +248,90 @@ class TicketController extends Controller
             'ticket' => Ticket::where('organization_id', $user->organization_id)->find($id),
         ]);
     }
+        
+        public function updateStatus(Request $request, $id){
+            $user = $request->user();
+            if (! $user->organization_id ||
+            ! in_array($user->role, ['admin_ti', 'tecnico'], true)) {
+                return response()->json([
+                    'message' => 'No tienes permisos para cambiar el estado.',
+                    ], 403);
+            }
+            
+            $validated = $request->validate([
+                'status' => 'required|string|in:abierto,en_proceso,resuelto,cerrado',
+            ]);
+
+            $ticket = Ticket::where('organization_id', $user->organization_id)
+                ->find($id);
+
+            if (! $ticket) {
+                return response()->json([
+                    'message' => 'Ticket no encontrado.',
+                ], 404);
+            }
+
+            if ($user->role === 'tecnico' && (int) $ticket->assigned_technician_id !== (int) $user->id) {
+                return response()->json([
+                    'message' => 'Solo puedes cambiar el estado de tickets asignados a ti.',
+                    ], 403);
+            }
+
+            $previousStatus = $ticket->status;
+            $newStatus = $validated['status'];
+
+            if ($previousStatus === $newStatus) {
+                return response()->json([
+                    'message' => 'El ticket ya tiene ese estado.',
+                    'ticket' => $ticket,
+                ]);
+            }
+
+            $now = now();
+
+            $historyEntry = [
+                'from_status' => $previousStatus,
+                'to_status' => $newStatus,
+                'user_id' => $user->id,
+                'user_name' => $user->name,
+                'role' => $user->role,
+                'created_at' => $now->toISOString(),
+            ];
+
+            // Comprobar nuevamente el estado y la asignación al guardar.
+            $query = Ticket::where('organization_id', $user->organization_id)
+            ->whereKey($id)
+            ->where('status', $previousStatus);
+
+            if ($user->role === 'tecnico') {
+                $query->where('assigned_technician_id', $user->id);
+            }
+
+            // Guardar el estado y agregar la entrada al historial juntos.
+            $updated = $query->toBase()->update([
+                '$set' => [
+                'status' => $newStatus,
+                'updated_at' => new \MongoDB\BSON\UTCDateTime($now),
+                ],
+                '$push' => [
+                    'status_history' => $historyEntry,
+                ],
+            ]);
+
+            if (! $updated) {
+                return response()->json([
+                    'message' => 'El ticket cambió mientras lo actualizabas. Recarga e inténtalo nuevamente.',
+                ], 409);
+            }
+
+            $ticket = Ticket::where('organization_id', $user->organization_id)
+            ->find($id);
+
+            return response()->json([
+                'message' => 'Estado actualizado correctamente.',
+                'ticket' => $ticket,
+            ]);
+    }
+
 }
+
