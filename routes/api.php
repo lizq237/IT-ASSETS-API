@@ -61,6 +61,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/employee/tickets', [TicketController::class, 'employeeTickets']);
     Route::post('/tickets/{id}/comments', [TicketController::class, 'addComment']);
+    Route::patch('/tickets/{id}/assign', [TicketController::class, 'assign'])->middleware('role:admin_ti');
 
     Route::get('/assets', [AssetController::class, 'index']);
     Route::get('/assets/{id}', [AssetController::class, 'show']);

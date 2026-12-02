@@ -25,6 +25,7 @@ class TicketController extends Controller
                     });
             });
         }
+
         return $query->where('user_id', $user->id);
     }
 
@@ -45,6 +46,7 @@ class TicketController extends Controller
         return response()->json($tickets->map(function ($ticket) use ($assets, $users) {
             $asset = $assets->get($ticket->asset_id);
             $reporter = $users->get($ticket->user_id);
+
             return array_merge($ticket->toArray(), [
                 'id' => (string) $ticket->id,
                 'asset' => $asset ? [
@@ -248,6 +250,7 @@ class TicketController extends Controller
             'ticket' => Ticket::where('organization_id', $user->organization_id)->find($id),
         ]);
     }
+
         
         public function updateStatus(Request $request, $id){
             $user = $request->user();
@@ -333,5 +336,38 @@ class TicketController extends Controller
             ]);
     }
 
+
+    // Metodo para asignar y reasignar técnicos
+    public function assign(Request $request, $id)
+    {
+        $user = $request->user();
+
+        abort_unless($user->role === 'admin_ti', 403, 'Solo el administrador puede asignar técnicos.');
+
+        $validated = $request->validate([
+            'technician_id' => 'required|integer',
+        ]);
+
+        // verisfica que el técnico exista, sea de la misma organización y tenga el rol correcto
+        $technician = User::where('id', $validated['technician_id'])
+            ->where('organization_id', $user->organization_id)
+            ->where('role', 'tecnico')
+            ->first();
+
+        if (! $technician) {
+            return response()->json(['message' => 'El técnico seleccionado no es válido.'], 422);
+        }
+
+        $ticket = $this->visibleTickets($user)->find($id);
+        abort_unless($ticket, 404);
+
+        $ticket->assigned_technician_id = $technician->id;
+        $ticket->save();
+
+        return response()->json([
+            'message' => 'Técnico asignado correctamente.',
+            'ticket' => $ticket,
+        ]);
+    }
 }
 
