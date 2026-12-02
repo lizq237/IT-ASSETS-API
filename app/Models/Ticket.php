@@ -22,6 +22,8 @@ class Ticket extends Model
         'assigned_technician_id',
         'resolution_notes',
         'resolved_at',
+        'status_history',
+
     ];
 
     protected $casts = [
