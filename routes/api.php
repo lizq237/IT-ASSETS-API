@@ -7,6 +7,7 @@ use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\OrganizationController;
+use App\Http\Controllers\ReportController;
 use App\Http\Controllers\TenantController;
 use App\Http\Controllers\TicketController;
 use App\Http\Controllers\UserController;
@@ -64,6 +65,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('/tickets/{id}/assign', [TicketController::class, 'assign'])->middleware('role:admin_ti');
 
     Route::get('/assets', [AssetController::class, 'index']);
+    Route::get('/assets/{id}/history', [AssetController::class, 'history'])->middleware('role:admin_ti,tecnico,responsable');
+    Route::get('/reports/export/pdf', [ReportController::class, 'exportPdf'])->middleware('role:admin_ti');
     Route::get('/assets/{id}', [AssetController::class, 'show']);
 
     // Equipos (Assets) — ESCRITURA | admin_ti
