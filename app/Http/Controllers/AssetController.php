@@ -3,6 +3,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Asset;
 use App\Models\User;
+use App\Services\AssetAudit;
+use App\Services\AssetHistory;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -48,8 +51,18 @@ class AssetController extends Controller{
                 }));
         }
 
+    public function history(Request $request, $id, AssetHistory $history)
+    {
+        $user = $request->user();
+        abort_unless($user->organization_id, 403);
+        $asset = Asset::where('organization_id', $user->organization_id)->findOrFail($id);
+
+        return response()->json(['data' => $history->forAsset($asset, $user)]);
+    }
+
     public function store(Request $request){
         $user = $request->user();
+        abort_unless($user->organization_id, 403);
 
         $validated = $request->validate([
             'category_id' => [
@@ -98,7 +111,17 @@ class AssetController extends Controller{
 
         $validated['organization_id'] = $user->organization_id;
 
-        $asset = Asset::create($validated);
+        $asset = DB::transaction(function () use ($validated, $user) {
+            $asset = Asset::create($validated);
+            AssetAudit::record($asset, $user, 'alta',
+                'Registro del equipo '.$asset->code.'. Estado inicial: '.AssetAudit::statusLabel($asset->status).'.');
+            if ($asset->assigned_user_id) {
+                $name = User::where('organization_id', $user->organization_id)
+                    ->find($asset->assigned_user_id)?->name ?? 'Usuario no disponible';
+                AssetAudit::record($asset, $user, 'asignacion', 'Asignación inicial a '.$name.'.');
+            }
+            return $asset;
+        });
 
         return response()->json([
             'message' => 'Equipo registrado correctamente.',
@@ -108,62 +131,58 @@ class AssetController extends Controller{
 
     // Método para la segunda tarea del sprint 3 (vincular equipos a un empleaso)
     public function assign(Request $request, $id){
-        $asset = Asset::findOrFail($id);
+        $user = $request->user();
+        abort_unless($user->organization_id, 403);
+        $validated = $request->validate(['user_id' => 'required|integer|exists:users,id']);
 
-        // Verificar que el equipo esté disponible (activo y sin asignar)
-        if($asset->status !== 'activo'){
-            return response()->json(['message' => 'El equipo no está activo.'], 422);
-        }
-        
-        // if($asset->assigned_user_id !== null){
-        //     return response()->json(['message' => 'El equipo ya está asignado a otro usuario.'], 422);
-        // }
-
-        $validated = $request->validate([
-            'user_id' => 'required|exists:users,id'
-        ]);
-
-        // Verificar que el usuario pertenezca a la misma organización
-        $targetUser = User::where('id', $validated['user_id'])
-            ->where('organization_id', $request->user()->organization_id)
-            ->first();
-
-        if(!$targetUser){
-            return response()->json(['message' => 'El usuario no pertenece a tu organización.'], 422);
-        }
-
-        $asset->assigned_user_id = $targetUser->id;
-        $asset->save();
-
-        return response()->json([
-            'message' => 'Equipo asignado correctamente.',
-            'asset' => $asset->load('assignedUser')
-        ]);
+        return DB::transaction(function () use ($user, $validated, $id) {
+            $asset = Asset::where('organization_id', $user->organization_id)->lockForUpdate()->findOrFail($id);
+            if ($asset->status !== 'activo') {
+                return response()->json(['message' => 'El equipo no está activo.'], 422);
+            }
+            $targetUser = User::where('organization_id', $user->organization_id)->find($validated['user_id']);
+            if (!$targetUser) {
+                return response()->json(['message' => 'El usuario no pertenece a tu organización.'], 422);
+            }
+            if ((int) $asset->assigned_user_id !== (int) $targetUser->id) {
+                $previousId = $asset->assigned_user_id;
+                $previousName = $previousId ? (User::where('organization_id', $user->organization_id)
+                    ->find($previousId)?->name ?? 'Usuario no disponible') : null;
+                $asset->assigned_user_id = $targetUser->id;
+                $asset->save();
+                AssetAudit::record($asset, $user, $previousId ? 'transferencia' : 'asignacion',
+                    $previousId ? 'Transferencia de '.$previousName.' a '.$targetUser->name.'.'
+                        : 'Equipo asignado a '.$targetUser->name.'.');
+            }
+            return response()->json([
+                'message' => 'Equipo asignado correctamente.',
+                'asset' => $asset->load('assignedUser'),
+            ]);
+        });
     }
 
-    //Metodo para cambiar estado de un equipo
     public function updateStatus(Request $request, $id){
-        //Buscar el equipo (el TenantScope ya garantiza que sea de su organización)
-        $asset = Asset::findOrFail($id);
-        $validated = $request->validate([
-            'status' => 'required|in:activo,mantenimiento,baja'
-        ]);
-
         $user = $request->user();
+        abort_unless($user->organization_id, 403);
+        $validated = $request->validate(['status' => 'required|in:activo,mantenimiento,baja']);
 
-        if($user->role === 'tecnico' && $asset->assigned_user_id !== $user->id){
-            return response()->json([
-                'message' => 'No tienes permisos para cambiar el estado de un equipo que no tienes asignado.'
-            ], 403);
-        }
-
-        $asset->status = $validated['status'];
-        $asset->save();
-
-        return response()->json([
-            'message' => 'Estado actualizado correctamente.',
-            'asset' => $asset
-        ], 200);
+        return DB::transaction(function () use ($user, $validated, $id) {
+            $asset = Asset::where('organization_id', $user->organization_id)->lockForUpdate()->findOrFail($id);
+            if ($user->role === 'tecnico' && (int) $asset->assigned_user_id !== (int) $user->id) {
+                return response()->json([
+                    'message' => 'No tienes permisos para cambiar el estado de un equipo que no tienes asignado.',
+                ], 403);
+            }
+            $previous = $asset->status;
+            $next = $validated['status'];
+            if ($previous !== $next) {
+                $asset->status = $next;
+                $asset->save();
+                AssetAudit::record($asset, $user, $next,
+                    'Cambio de estado: '.AssetAudit::statusLabel($previous).' → '.AssetAudit::statusLabel($next).'.');
+            }
+            return response()->json(['message' => 'Estado actualizado correctamente.', 'asset' => $asset]);
+        });
     }
 
     //Eliminar un equipo (Solo admin_ti, obvaimente)
