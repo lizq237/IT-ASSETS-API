@@ -99,4 +99,11 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::get('/dashboard/resumen', [DashboardController::class, 'resumen']);
+    // #38: métricas de la organización.
+    Route::get('/dashboard/stats', [DashboardController::class, 'stats'])
+    ->middleware('role:admin_ti');
+
+    // #38: métricas globales.
+    Route::get('/superadmin/stats', [DashboardController::class, 'superadminStats'])
+    ->middleware('role:super_admin');
 });
