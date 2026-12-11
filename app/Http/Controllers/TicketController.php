@@ -5,8 +5,10 @@ namespace App\Http\Controllers;
 use App\Models\Asset;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Models\AuditLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+
 
 class TicketController extends Controller
 {
@@ -108,6 +110,18 @@ class TicketController extends Controller
             'priority' => $validated['priority'],
             'status' => 'abierto',
             'image_path' => $imagePath, // Guarda la ruta en Mongo
+        ]);
+
+        AuditLog::create([
+            'organization_id' => $user->organization_id,
+            'user_id' => $user->id,
+            'user_name' => $user->name,
+            'action' => 'created',
+            'entity_type' => 'Ticket',
+            'entity_id' => (string) $ticket->id,
+            'old_values' => null,
+            'new_values' => ['title' => $ticket->title,'status' => $ticket->status],
+            'created_at' => now()->toISOString(),
         ]);
 
         return response()->json([
@@ -330,6 +344,18 @@ class TicketController extends Controller
             $ticket = Ticket::where('organization_id', $user->organization_id)
             ->find($id);
 
+            AuditLog::create([
+            'organization_id' => $user->organization_id,
+            'user_id' => $user->id,
+            'user_name' => $user->name,
+            'action' => 'status_changed',
+            'entity_type' => 'Ticket',
+            'entity_id' => (string) $ticket->id,
+            'old_values' => ['status' => $previousStatus],
+            'new_values' => ['status' => $newStatus],
+            'created_at' => now()->toISOString(),
+        ]);
+
             return response()->json([
                 'message' => 'Estado actualizado correctamente.',
                 'ticket' => $ticket,
@@ -363,6 +389,21 @@ class TicketController extends Controller
 
         $ticket->assigned_technician_id = $technician->id;
         $ticket->save();
+        $oldTech = $ticket->assigned_technician_id;
+        $ticket->assigned_technician_id = $technician->id;
+        $ticket->save();
+
+        AuditLog::create([
+            'organization_id' => $user->organization_id,
+            'user_id' => $user->id,
+            'user_name' => $user->name,
+            'action' => 'assigned',
+            'entity_type' => 'Ticket',
+            'entity_id' => (string) $ticket->id,
+            'old_values' => ['assigned_technician_id' => $oldTech],
+            'new_values' => ['assigned_technician_id' => $technician->id],
+            'created_at' => now()->toISOString(),
+        ]);
 
         return response()->json([
             'message' => 'Técnico asignado correctamente.',
