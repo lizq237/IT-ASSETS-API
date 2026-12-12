@@ -67,6 +67,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/assets', [AssetController::class, 'index']);
     Route::get('/assets/{id}/history', [AssetController::class, 'history'])->middleware('role:admin_ti,tecnico,responsable');
     Route::get('/reports/export/pdf', [ReportController::class, 'exportPdf'])->middleware('role:admin_ti');
+    // #32: Exportación de reportes CSV
+    Route::get('/reports/export/csv', [ReportController::class, 'exportCsv'])
+    ->middleware('role:admin_ti');
+
     Route::get('/assets/{id}', [AssetController::class, 'show']);
 
     // Equipos (Assets) — ESCRITURA | admin_ti
