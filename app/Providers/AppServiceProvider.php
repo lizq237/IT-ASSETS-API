@@ -14,11 +14,8 @@ class AppServiceProvider extends ServiceProvider
         //
     }
 
-    /**
-     * Bootstrap any application services.
-     */
-    public function boot(): void
-    {
-        //
+    public function boot(): void{
+        \App\Models\Asset::observe(\App\Observers\AssetObserver::class);
+        \App\Models\User::observe(\App\Observers\UserObserver::class);
     }
 }

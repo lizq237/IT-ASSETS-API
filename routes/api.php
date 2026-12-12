@@ -106,4 +106,6 @@ Route::middleware('auth:sanctum')->group(function () {
     // #38: métricas globales.
     Route::get('/superadmin/stats', [DashboardController::class, 'superadminStats'])
     ->middleware('role:super_admin');
+
+    Route::get('/audit-logs', [\App\Http\Controllers\AuditLogController::class, 'index'])->middleware('role:admin_ti,super_admin');
 });
