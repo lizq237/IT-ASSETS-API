@@ -308,7 +308,15 @@ class ReportController extends Controller
     {
         $user = $request->user();
         abort_unless($user->organization_id && $user->role === 'admin_ti', 403);
-        $validated = $request->validate(['tipo' => 'sometimes|required|in:inventario,asignados,incidencias']);
+        $validated = $request->validate(['tipo' => 'sometimes|required|in:inventario,asignados,incidencias,mantenimiento',
+            'status' => 'nullable|string|in:activo,mantenimiento,baja,abierto,en_proceso,resuelto,cerrado',
+            'category_id' => 'nullable|integer|min:1',
+            'location_id' => 'nullable|integer|min:1',
+            'desde' => 'nullable|date_format:Y-m-d',
+            'hasta' => $request->filled('desde')
+            ? 'nullable|date_format:Y-m-d|after_or_equal:desde'
+            : 'nullable|date_format:Y-m-d',
+        ]);
         $type = $validated['tipo'] ?? 'inventario';
         $organization = $user->organization()->firstOrFail();
         $issuedAt = now();
@@ -319,51 +327,130 @@ class ReportController extends Controller
         if ($type === 'incidencias') {
             // Atendidas = tickets actualmente resueltos o cerrados.
             $title = 'Incidencias atendidas';
-            $tickets = Ticket::where('organization_id', $organization->id)
-                ->whereIn('status', ['resuelto', 'cerrado'])->orderBy('created_at', 'desc')->get();
-            $assets = Asset::withTrashed()->where('organization_id', $organization->id)
-                ->whereIn('id', $tickets->pluck('asset_id')->filter()->unique()->values()->all())
-                ->get(['id', 'code', 'model'])->keyBy('id');
-            $ids = $tickets->pluck('user_id')->merge($tickets->pluck('assigned_technician_id'))
-                ->filter()->unique()->values()->all();
+            $query = Ticket::where('organization_id', $organization->id)->orderBy('created_at', 'desc');
+
+            if(!empty($validated['status'])){
+                $query->where('status', $validated['status']);
+            }
+
+            if(!empty($validated['desde'])){
+                $start = CarbonImmutable::parse($validated['desde'])->startOfDay()->utc();
+                $query->where('created_at', '>=', new UTCDateTime($start));
+            }
+
+            if(!empty($validated['hasta'])){
+                $end = CarbonImmutable::parse($validated['hasta'])->startOfDay()->addDay()->utc();
+                $query->where('created_at', '<', new UTCDateTime($end));
+            }
+
+            $tickets = $query->get();
+
+            $assetsQuery = Asset::withTrashed()->where('organization_id', $organization->id)->whereIn('id', $tickets->pluck('asset_id')->filter()->unique()->values()->all());
+
+            if(!empty($validated['category_id'])){
+                $assetsQuery->where('category_id', $validated['category_id']);
+            }
+
+            if(!empty($validated['location_id'])){
+                $assetsQuery->where('location_id', $validated['location_id']);
+            }
+
+            $assets = $assetsQuery->get(['id', 'code', 'model'])->keyBy('id');
+
+            $ids = $tickets->pluck('user_id')->merge($tickets->pluck('assigned_technician_id'))->filter()->unique()->values()->all();
             $people = User::where('organization_id', $organization->id)->whereIn('id', $ids)->pluck('name', 'id');
-            $summary = ['Total atendidas' => $tickets->count(),
-                'Resueltas' => $tickets->where('status', 'resuelto')->count(),
-                'Cerradas' => $tickets->where('status', 'cerrado')->count()];
+
+            $summary = ['Total' => $tickets->count(), 'Abiertas' => $tickets->where('status', 'abierto')->count(), 'En proceso' => $tickets->where('status', 'en_proceso')->count(), 'Resueltas' => $tickets->where('status', 'resuelto')->count(), 'Cerradas' => $tickets->where('status', 'cerrado')->count(),];
             $headers = ['Equipo', 'Incidencia', 'Prioridad', 'Estado', 'Reportante', 'Técnico asignado', 'Fecha de reporte'];
-            foreach ($tickets as $ticket) {
+
+            foreach ($tickets as $ticket){
                 $asset = $assets->get($ticket->asset_id);
-                $rows[] = [$asset ? $asset->code.' / '.$asset->model : 'No disponible', $ticket->title,
-                    ucfirst($ticket->priority ?? ''), ucfirst($ticket->status ?? ''),
+
+                if((!empty($validated['category_id']) || !empty($validated['location_id'])) && !$asset){
+                    continue;
+                }
+
+                $rows[] = [
+                    $asset ? $asset->code.' / '.$asset->model : 'No disponible',
+                    $ticket->title,
+                    ucfirst($ticket->priority ?? ''),
+                    ucfirst($ticket->status ?? ''),
                     $people->get($ticket->user_id, 'No registrado'),
                     $people->get($ticket->assigned_technician_id, 'Sin asignar'),
-                    $ticket->created_at?->format('d/m/Y H:i') ?? 'No registrada'];
+                    $ticket->created_at?->format('d/m/Y H:i') ?? 'No registrada',
+                ];
             }
-        } else {
-            $title = $type === 'asignados' ? 'Inventario asignado' : 'Inventario general';
-            $query = Asset::where('organization_id', $organization->id)
-                ->with(['category', 'brand', 'location', 'assignedUser'])->orderBy('code');
-            if ($type === 'asignados') $query->whereNotNull('assigned_user_id');
+        }else{
+            $title = match ($type){
+                'asignados' => 'Inventario asignado',
+                'mantenimiento' => 'Equipos en mantenimiento',
+                default => 'Inventario general',
+            };
+
+            $query = Asset::where('organization_id', $organization->id)->with(['category', 'brand', 'location', 'assignedUser'])->orderBy('code');
+
+            if($type === 'asignados'){
+                $query->whereNotNull('assigned_user_id');
+            }elseif($type === 'mantenimiento'){
+                $query->where('status', 'mantenimiento');
+            }elseif(!empty($validated['status'])){
+                $query->where('status', $validated['status']);
+            }
+
+            if(!empty($validated['category_id'])){
+                $query->where('category_id', $validated['category_id']);
+            }
+
+            if(!empty($validated['location_id'])){
+                $query->where('location_id', $validated['location_id']);
+            }
+
+            if(!empty($validated['desde'])){
+                $start = CarbonImmutable::parse($validated['desde'])->startOfDay()->utc();
+                $query->where('created_at', '>=', $start);
+            }
+
+            if(!empty($validated['hasta'])){
+                $end = CarbonImmutable::parse($validated['hasta'])->startOfDay()->addDay()->utc();
+                $query->where('created_at', '<', $end);
+            }
+
             $assets = $query->get();
-            $summary = ['Total de equipos' => $assets->count(),
+
+            $summary = [
+                'Total de equipos' => $assets->count(),
                 'Asignados' => $assets->whereNotNull('assigned_user_id')->count(),
                 'Activos' => $assets->where('status', 'activo')->count(),
                 'Mantenimiento' => $assets->where('status', 'mantenimiento')->count(),
-                'Baja' => $assets->where('status', 'baja')->count()];
-            $headers = ['Código', 'Serie', 'Marca / modelo', 'Categoría', 'Ubicación', 'Estado', 'Responsable', 'Compra'];
-            foreach ($assets as $asset) {
-                $rows[] = [$asset->code, $asset->serial_number ?? '—',
-                    ($asset->brand?->name ?? '—').' / '.$asset->model, $asset->category?->name ?? '—',
-                    $asset->location?->name ?? '—', ucfirst($asset->status),
-                    $asset->assignedUser?->name ?? 'Sin asignar', $asset->purchase_date ?? '—'];
+                'Baja' => $assets->where('status', 'baja')->count(),
+            ];
+
+            $headers = ['Código', 'Serie', 'Marca / modelo', 'Categoría', 'Ubicación', 'Estado', 'Responsable', 'Compra',];
+
+            foreach($assets as $asset){
+                $rows[] = [
+                    $asset->code,
+                    $asset->serial_number ?? '—',
+                    ($asset->brand?->name ?? '—').' / '.$asset->model,
+                    $asset->category?->name ?? '—',
+                    $asset->location?->name ?? '—',
+                    ucfirst($asset->status),
+                    $asset->assignedUser?->name ?? 'Sin asignar',
+                    $asset->purchase_date ?? '—',
+                ];
             }
         }
 
         return Pdf::loadView('reports.export', [
-            'title' => $title, 'organization' => $organization->company_name,
-            'issuedAt' => $issuedAt->format('d/m/Y H:i:s T'), 'issuedBy' => $user->name,
-            'summary' => $summary, 'headers' => $headers, 'rows' => $rows,
-        ])->setPaper('a4', 'landscape')->setOption('isRemoteEnabled', false)
+            'title' => $title,
+            'organization' => $organization->company_name,
+            'issuedAt' => $issuedAt->format('d/m/Y H:i:s T'),
+            'issuedBy' => $user->name,
+            'summary' => $summary,
+            'headers' => $headers,
+            'rows' => $rows,
+        ])->setPaper('a4', 'landscape')
+            ->setOption('isRemoteEnabled', false)
             ->download('sysbase-'.$type.'-'.$issuedAt->format('Ymd-His').'.pdf');
     }
 }
