@@ -3,18 +3,17 @@
 namespace App\Http\Controllers;
 
 use App\Models\Brand;
+use App\Services\CatalogCache;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 class BrandController extends Controller
 {
-    public function index(Request $request)
+    public function index(Request $request, CatalogCache $cache)
     {
-        $brands = Brand::where('organization_id', $request->user()->organization_id)
-            ->latest()
-            ->get();
-            
-        return response()->json(['data' => $brands]);
+        [$brands, $status] = $cache->brands($request->user()->organization_id);
+
+        return response()->json(['data' => $brands])->header('X-Catalog-Cache', $status);
     }
 
     public function show(Request $request, $id)

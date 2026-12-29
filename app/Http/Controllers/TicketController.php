@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Events\TicketStatusUpdated;
 use App\Models\Asset;
 use App\Models\Ticket;
 use App\Models\User;
@@ -172,6 +173,17 @@ class TicketController extends Controller
         return response()->json($tickets, 200);
     }
 
+    // La lista y las notificaciones abren el mismo detalle protegido.
+    public function employeeTicket(Request $request, string $id)
+    {
+        $user = $request->user();
+        abort_unless($user->organization_id, 403);
+        $ticket = Ticket::where('organization_id', $user->organization_id)
+            ->where('user_id', $user->id)->findOrFail($id);
+
+        return response()->json(array_merge($ticket->toArray(), ['id' => (string) $ticket->id]));
+    }
+
     // #30: mantiene comentarios existentes y agrega notas de resolución.
     public function addComment(Request $request, $id)
     {
@@ -259,9 +271,14 @@ class TicketController extends Controller
 
         abort_unless($updated, 409, 'El ticket cambió. Actualiza la consulta.');
 
+        $saved = Ticket::where('organization_id', $user->organization_id)->find($id);
+        if ($saved && isset($push['status_history'])) {
+            TicketStatusUpdated::dispatch($saved, $ticket->status, 'resuelto');
+        }
+
         return response()->json([
             'message' => 'Comentario agregado correctamente.',
-            'ticket' => Ticket::where('organization_id', $user->organization_id)->find($id),
+            'ticket' => $saved,
         ]);
     }
 
@@ -355,6 +372,8 @@ class TicketController extends Controller
             'new_values' => ['status' => $newStatus],
             'created_at' => now()->toISOString(),
         ]);
+
+            TicketStatusUpdated::dispatch($ticket, $previousStatus, $newStatus);
 
             return response()->json([
                 'message' => 'Estado actualizado correctamente.',

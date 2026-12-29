@@ -5,6 +5,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BrandController;
 use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\DeviceTokenController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\OrganizationController;
 use App\Http\Controllers\ReportController;
@@ -60,6 +61,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('/tickets/{id}/status', [TicketController::class, 'updateStatus'])
     ->middleware('role:admin_ti,tecnico');
 
+    Route::post('/employee/fcm-token', [DeviceTokenController::class, 'store']);
+    Route::delete('/employee/fcm-token', [DeviceTokenController::class, 'destroy']);
+    Route::get('/employee/tickets/{id}', [TicketController::class, 'employeeTicket'])
+        ->where('id', '[0-9a-fA-F]{24}');
     Route::get('/employee/tickets', [TicketController::class, 'employeeTickets']);
     Route::post('/tickets/{id}/comments', [TicketController::class, 'addComment']);
     Route::patch('/tickets/{id}/assign', [TicketController::class, 'assign'])->middleware('role:admin_ti');

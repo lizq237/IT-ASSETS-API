@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'fcm' => [
+        'enabled' => env('FCM_ENABLED', false),
+        'credentials' => env('FCM_CREDENTIALS', 'storage/app/firebase/service-account.json'),
+    ],
 
     /*
     |--------------------------------------------------------------------------

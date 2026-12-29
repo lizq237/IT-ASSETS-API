@@ -19,7 +19,7 @@ La API conecta el panel administrativo en React con la aplicación Android y cen
 | Infraestructura local | Docker y Docker Compose (en el repositorio Web) |
 | Pruebas | PHPUnit / Artisan; clientes HTTP como Thunder Client |
 
-> **Redis:** el contenedor existe en `IT-ASSETS-WEB/docker-compose.yml`; el uso de caché con Redis es una integración prevista, no una función implementada y verificada en esta API.
+> **Redis** acelera las consultas de catálogos por organización. [Ver activación y comprobación](#caché-de-catálogos-con-redis).
 
 ## Arquitectura y permisos
 
@@ -28,6 +28,7 @@ flowchart TD
     W[Panel web React] --> A[API Laravel + Sanctum]
     M[Android Java + Retrofit] --> A
     A --> P[(PostgreSQL)]
+    A --> R[(Redis · catálogos)]
     A --> T[(MongoDB: tickets)]
 ```
 
@@ -65,7 +66,7 @@ docker compose up -d
 docker compose ps
 ```
 
-Ese archivo levanta PostgreSQL, MongoDB y Redis. **La API no necesita Redis para las funciones descritas aquí.**
+Ese archivo levanta PostgreSQL, MongoDB y Redis. Si Redis está fuera de servicio, Laravel consulta los catálogos en PostgreSQL.
 
 ### 3. Instalar y configurar Laravel
 
@@ -208,6 +209,51 @@ Puedes agregar `-F "image=@/ruta/a/foto.png"` para incluir evidencia **JPEG o PN
 
 **Validaciones relevantes:** `401` sin sesión, `403` por permisos u organización ausente y `422` cuando el equipo no está asignado al usuario o los datos no cumplen las reglas.
 
+## Caché de catálogos con Redis
+
+Laravel usa Predis para guardar durante cinco minutos las listas de categorías, marcas y ubicaciones de cada organización. PostgreSQL conserva los datos originales. La consulta de los equipos del empleado reutiliza los nombres de categorías y verifica sus asignaciones en PostgreSQL en cada petición.
+
+### Activación local
+
+Con la API instalada y una organización existente, ejecuta `composer install`. En el archivo `.env` de la API, actualiza las variables existentes y añade las que falten. Estos valores corresponden a PHP ejecutándose en Windows y Redis publicado en el puerto 6379 de Docker sin contraseña.
+
+```dotenv
+REDIS_CLIENT=predis
+REDIS_HOST=127.0.0.1
+REDIS_PORT=6379
+REDIS_PASSWORD=null
+REDIS_CACHE_DB=1
+CATALOG_CACHE_ENABLED=true
+CATALOG_CACHE_TTL=300
+```
+
+Si Redis requiere contraseña, conserva la que ya usas. Mantén los valores de `CACHE_STORE`, `SESSION_DRIVER` y `QUEUE_CONNECTION`. Si varias instalaciones comparten Redis, asigna un `REDIS_PREFIX` diferente a cada una.
+
+Desde la carpeta del backend, sustituye el 3 por el ID de una organización existente.
+
+```shell
+docker exec fic_redis redis-cli ping
+php artisan config:clear
+php artisan catalogos:verificar 3
+```
+
+Espera `PONG` y tres filas con `HIT` y 0 consultas SQL en la segunda lectura. El comando lee dos veces cada catálogo sin borrar la caché. Si la primera lectura ya encuentra datos en Redis, también indicará `HIT`.
+
+### Comprobación desde la API
+
+Consulta dos veces con tu sesión activa `GET /api/categories`, `GET /api/brands` o `GET /api/locations` y revisa la cabecera `X-Catalog-Cache`.
+
+| Valor | Qué ocurrió |
+| --- | --- |
+| MISS | Laravel consultó PostgreSQL y guardó el resultado en Redis. |
+| HIT | Laravel obtuvo el catálogo de Redis. |
+| BYPASS | Laravel consultó PostgreSQL directamente, por ejemplo si Redis estaba apagado o si había una transacción abierta. |
+| SKIP | El empleado no tiene equipos y la API omitió la consulta de categorías en `/api/employee/assets`. |
+
+Al guardar un cambio en un catálogo mediante Eloquent, Laravel invalida la lista de esa organización después de confirmar la transacción. Las altas, bajas, restauraciones y cambios de categoría de equipos también invalidan el conteo de categorías. Las escrituras directas en SQL o los cambios realizados durante una interrupción de Redis pueden tardar hasta que caduque la entrada en verse en la caché.
+
+Para desactivar la caché de catálogos, indica `CATALOG_CACHE_ENABLED=false` y ejecuta `php artisan config:clear`. Las pruebas de integración de `CatalogCacheTest` requieren una base desechable de pruebas que termine en `_test` y el puerto de Redis local en `SYSBASE_TEST_REDIS_PORT`.
+
 ## Verificación y pruebas
 
 Desde `IT-ASSETS-API`:
@@ -230,7 +276,7 @@ Los tests de ejemplo existen en el repositorio, pero **no se presenta aquí una 
 
 ## Estado y siguientes pasos
 
-La API funciona como base del proyecto académico y continúa evolucionando. Están pendientes la integración funcional de Redis, la ampliación del módulo de tickets, datos ficticios completos para demostración y más pruebas automatizadas.
+La API funciona como base del proyecto académico y continúa evolucionando. Están pendientes la ampliación del módulo de tickets, datos ficticios completos para demostración y más pruebas automatizadas.
 
 Para montar el sistema completo, empieza por la [guía general del repositorio Web](https://github.com/lizq237/IT-ASSETS-WEB).
 

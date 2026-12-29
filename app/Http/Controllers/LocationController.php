@@ -3,18 +3,17 @@
 namespace App\Http\Controllers;
 
 use App\Models\Location;
+use App\Services\CatalogCache;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 class LocationController extends Controller
 {
-    public function index(Request $request)
+    public function index(Request $request, CatalogCache $cache)
     {
-        $locations = Location::where('organization_id', $request->user()->organization_id)
-            ->latest()
-            ->get();
-            
-        return response()->json(['data' => $locations]);
+        [$locations, $status] = $cache->locations($request->user()->organization_id);
+
+        return response()->json(['data' => $locations])->header('X-Catalog-Cache', $status);
     }
 
     public function show(Request $request, $id)

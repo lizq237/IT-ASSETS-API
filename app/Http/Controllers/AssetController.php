@@ -5,6 +5,7 @@ use App\Models\Asset;
 use App\Models\User;
 use App\Services\AssetAudit;
 use App\Services\AssetHistory;
+use App\Services\CatalogCache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -23,7 +24,7 @@ class AssetController extends Controller{
     }
 
     // HU-09 / Tarea #95: inventario personal del usuario autenticado.
-    public function employeeAssets(Request $request){
+    public function employeeAssets(Request $request, CatalogCache $cache){
         $user = $request->user();
         if (!$user->organization_id) {
             return response()->json([
@@ -34,22 +35,28 @@ class AssetController extends Controller{
         $assets = Asset::query()
             ->where('organization_id', $user->organization_id)
             ->where('assigned_user_id', $user->id)
-            ->with(['category', 'brand', 'location'])
             ->latest()
             ->get();
 
-        return response()->json($assets->map(function ($asset) {
+        // La asignación es personal y se vuelve a verificar en cada petición.
+        if ($assets->isEmpty()) {
+            return response()->json([])->header('X-Catalog-Cache', 'SKIP');
+        }
+        [$categories, $status] = $cache->categories($user->organization_id);
+        $names = array_column($categories, 'name', 'id');
+
+        return response()->json($assets->map(function ($asset) use ($names) {
             return [
                 'id' => (string) $asset->id,
                 'code' => $asset->code,
-                'type' => $asset->category?->name,
+                'type' => $names[$asset->category_id] ?? null,
                 'model' => $asset->model,
                 'serial_number' => $asset->serial_number,
                 'status' => $asset->status,
                 'created_at' => $asset->created_at?->toISOString(),
-                ];
-                }));
-        }
+            ];
+        }))->header('X-Catalog-Cache', $status);
+    }
 
     public function history(Request $request, $id, AssetHistory $history)
     {
@@ -60,53 +67,106 @@ class AssetController extends Controller{
         return response()->json(['data' => $history->forAsset($asset, $user)]);
     }
 
+    public function show(Request $request, $id)
+    {
+        $user = $request->user();
+        abort_unless($user->organization_id, 403);
+        abort_unless(filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]), 404);
+
+        $query = Asset::where('organization_id', $user->organization_id);
+        if ($user->role !== 'admin_ti') {
+            $query->where('assigned_user_id', $user->id);
+        }
+
+        return response()->json(['data' => $query->findOrFail($id)]);
+    }
+
+    // Alta y edición comparten las reglas de la ficha del equipo.
+    private function assetRules(int $org, ?Asset $asset = null): array
+    {
+        $code = Rule::unique('assets', 'code')->where('organization_id', $org);
+        $serial = Rule::unique('assets', 'serial_number')->where('organization_id', $org);
+        if ($asset) {
+            $code->ignore($asset);
+            $serial->ignore($asset);
+        }
+
+        return [
+            'category_id' => ['bail', 'required', 'integer', 'min:1',
+                Rule::exists('categories', 'id')->where('organization_id', $org)],
+            'code' => ['bail', 'required', 'string', 'max:255', $code],
+            'serial_number' => ['bail', 'nullable', 'string', 'max:255', $serial],
+            'brand_id' => ['bail', 'nullable', 'integer', 'min:1',
+                Rule::exists('brands', 'id')->where('organization_id', $org)],
+            'model' => ['required', 'string', 'max:255'],
+            'location_id' => ['bail', 'nullable', 'integer', 'min:1',
+                Rule::exists('locations', 'id')->where('organization_id', $org)],
+            'purchase_date' => ['nullable', $asset ? 'date_format:Y-m-d' : 'date'],
+        ];
+    }
+
+    public function update(Request $request, $id)
+    {
+        $user = $request->user();
+        abort_unless($user->role === 'admin_ti' && $user->organization_id, 403);
+        abort_unless(filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]), 404);
+
+        return DB::transaction(function () use ($request, $user, $id) {
+            $org = $user->organization_id;
+            $asset = Asset::where('organization_id', $org)->lockForUpdate()->findOrFail($id);
+
+            // La asignación y el estado tienen acciones e historial propios.
+            $attributes = $request->validate($this->assetRules($org, $asset) + [
+                'organization_id' => 'missing',
+                'assigned_user_id' => 'missing',
+                'status' => 'missing',
+            ], [
+                'code.unique' => 'Otro equipo de tu organización ya tiene este código.',
+                'serial_number.unique' => 'Otro equipo ya tiene este número de serie.',
+                'category_id.required' => 'Selecciona una categoría.',
+                'category_id.exists' => 'Selecciona una categoría de tu organización.',
+                'brand_id.exists' => 'Selecciona una marca de tu organización.',
+                'location_id.exists' => 'Selecciona una ubicación de tu organización.',
+            ]);
+
+            $asset->fill($attributes);
+            if ($asset->isClean()) {
+                return response()->json(['message' => 'El equipo ya tenía esos datos.', 'asset' => $asset]);
+            }
+
+            $labels = [
+                'code' => 'Código', 'serial_number' => 'Serie', 'model' => 'Modelo',
+                'category_id' => 'Categoría', 'brand_id' => 'Marca',
+                'location_id' => 'Ubicación', 'purchase_date' => 'Fecha de compra',
+            ];
+            $tables = ['category_id' => 'categories', 'brand_id' => 'brands', 'location_id' => 'locations'];
+            $changes = [];
+            foreach ($asset->getDirty() as $field => $after) {
+                $before = $asset->getOriginal($field);
+                if (isset($tables[$field])) {
+                    $names = DB::table($tables[$field])->where('organization_id', $org)
+                        ->whereIn('id', array_filter([$before, $after]))->pluck('name', 'id');
+                    $before = $names->get($before);
+                    $after = $names->get($after);
+                }
+                $changes[] = $labels[$field].' de '.($before ?? '—').' a '.($after ?? '—');
+            }
+
+            $asset->save();
+            AssetAudit::record($asset, $user, 'edicion', implode(".\n", $changes).'.');
+
+            return response()->json(['message' => 'Equipo actualizado correctamente.', 'asset' => $asset]);
+        });
+    }
+
     public function store(Request $request){
         $user = $request->user();
         abort_unless($user->organization_id, 403);
 
-        $validated = $request->validate([
-            'category_id' => [
-                'required',
-                Rule::exists('categories', 'id')
-                ->where('organization_id', $user->organization_id),
-            ],
-
-            'assigned_user_id' => [
-                'nullable',
-                Rule::exists('users', 'id')
-                ->where('organization_id', $user->organization_id),
-            ],
-
-            'code' => [
-                'required',
-                'string',
-                Rule::unique('assets')->where(fn ($query) => $query->where('organization_id', $user->organization_id))
-            ],
-
-
-            'serial_number' => [
-                'nullable',
-                'string',
-                Rule::unique('assets')->where(fn ($query) => $query->where('organization_id', $user->organization_id))
-            ],
-            
-
-            'brand_id' => [
-                'nullable',
-                Rule::exists('brands', 'id')
-                ->where('organization_id', $user->organization_id),
-            ],
-
-            'model' => 'required|string',
-            
-            'location_id' => [
-                'nullable',
-                Rule::exists('locations', 'id')
-                ->where('organization_id', $user->organization_id),
-            ],
-
+        $validated = $request->validate($this->assetRules($user->organization_id) + [
+            'assigned_user_id' => ['bail', 'nullable', 'integer', 'min:1',
+                Rule::exists('users', 'id')->where('organization_id', $user->organization_id)],
             'status' => 'required|in:activo,mantenimiento,baja',
-            'purchase_date' => 'nullable|date'
         ]);
 
         $validated['organization_id'] = $user->organization_id;

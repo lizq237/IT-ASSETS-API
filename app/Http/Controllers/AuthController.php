@@ -19,6 +19,7 @@ class AuthController extends Controller
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
             'device_name' => ['sometimes', 'string', 'in:web,mobile'],
+            'installation_id' => ['sometimes', 'uuid'],
 
         ]);
 
@@ -30,11 +31,15 @@ class AuthController extends Controller
             ], 401);
         }
 
-        // Revoca tokens previos con el mismo nombre para no acumular basura.
-        // (Cada login reemplaza al anterior del mismo dispositivo.)
+        // Cada instalación móvil conserva su sesión. Los clientes anteriores siguen funcionando.
         $deviceName = $credentials['device_name'] ?? 'web';
-        $user->tokens()->where('name', $deviceName)->delete();
-        $token = $user->createToken($deviceName)->plainTextToken;
+        if ($deviceName === 'mobile' && isset($credentials['installation_id'])) {
+            $deviceName .= ':'.$credentials['installation_id'];
+        }
+        $token = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $deviceName) {
+            $user->tokens()->where('name', $deviceName)->delete();
+            return $user->createToken($deviceName)->plainTextToken;
+        });
 
         return response()->json([
             'access_token' => $token,

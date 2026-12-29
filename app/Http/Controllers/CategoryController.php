@@ -2,13 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CatalogCache;
 use Illuminate\Http\Request;
 use App\Models\Category;
 
 class CategoryController extends Controller{
     //leer todas las categorias get api/categories
-    public function index(){
-        return response()->json(Category::withCount('assets')->latest()->get(), 200); //withCount para traer el número de equipos asociados
+    public function index(Request $request, CatalogCache $cache)
+    {
+        [$categories, $status] = $cache->categories($request->user()->organization_id);
+
+        return response()->json($categories)->header('X-Catalog-Cache', $status);
     }
 
     //guardar una nueva categoria post api/categories
